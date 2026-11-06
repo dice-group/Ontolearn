@@ -12,7 +12,7 @@ from owlapy.owl_individual import OWLNamedIndividual
 from ontolearn.learning_problem import PosNegLPStandard
 from ontolearn.verbalizer import verbalize_learner_prediction
 
-from .tdl_forest_utils import (FOREST_MODES, POOL_RECIPES, candidate_rules, fit_bagged_trees, majority_subsets,
+from .tdl_forest_utils import (FOREST_MODES, augment_rows, oob_votes, POOL_RECIPES, candidate_rules, fit_bagged_trees, majority_subsets,
                                negative_leaf_rules, node_rules, positive_leaf_rules, positive_region_predictor,
                                prune_rules, rule_mask, select_rules, top_features)
 from .tree_learner import TDL, concepts_reducer
@@ -62,6 +62,14 @@ class TDLForest(TDL):
         and then removes the negatives they still cover with negative node rules: ``(⊔ P) ⊓ ¬(⊔ N)``.
         ``"single_node"`` is the one node region (or its complement) with the best out-of-bag F1. Which recipe
         wins on a problem is itself chosen by cross-validation in the benchmark.
+    ``"distill"``
+        Distillation: one tree (read as in :class:`TDL`) is fitted to what the forest *predicts* instead of to the
+        labels. ``distill_source="oob"``: the labels of the training rows are replaced by the forest's out-of-bag vote
+        (only the trees that did not see the row; a row every tree saw keeps its label). ``"aug"``: in addition
+        ``distill_factor`` noisy copies of every row (each bit flipped with probability ``distill_flip``) are
+        labelled by the whole forest, so the student can learn the forest's boundary between the training rows.
+        The student is a single tree, so its hypothesis is as short as one of TDL; whether it keeps the forest's
+        accuracy is the question the benchmark asks.
     ``"vote"``
         The exact majority vote of ``vote_trees`` (3, 5 or 7) trees as a class expression: the union over all
         majority subsets of the intersection of the members' expressions. Exact, but its size is combinatorial in
@@ -90,7 +98,8 @@ class TDLForest(TDL):
 
     def __init__(self, knowledge_base, mode: str = "feature_selection", n_trees: int = 25, vote_trees: int = 5,
                  top_k: int = 30, min_precision: float = 0.8, max_features="sqrt", random_state: int = 0,
-                 prune_tolerance: float = 0.0, pool_recipe: str = "nodes_pos", **kwargs):
+                 prune_tolerance: float = 0.0, pool_recipe: str = "nodes_pos", distill_source: str = "oob",
+                 distill_factor: int = 5, distill_flip: float = 0.05, **kwargs):
         if mode not in FOREST_MODES:
             raise ValueError(f"mode must be one of {FOREST_MODES}. Currently: {mode!r}")
         if mode == "vote" and (vote_trees % 2 == 0 or not 3 <= vote_trees <= 7):
@@ -105,6 +114,9 @@ class TDLForest(TDL):
         if pool_recipe not in POOL_RECIPES:
             raise ValueError(f"pool_recipe must be one of {POOL_RECIPES}. Currently: {pool_recipe!r}")
         self.pool_recipe = pool_recipe
+        if distill_source not in ("oob", "aug"):
+            raise ValueError(f"distill_source must be 'oob' or 'aug'. Currently: {distill_source!r}")
+        self.distill_source, self.distill_factor, self.distill_flip = distill_source, distill_factor, distill_flip
         self.forest: List = []  # fitted bagged trees ('vote', 'forest_predictor')
         self.selected_features: Optional[list] = None  # columns kept by 'feature_selection'
         self.fell_back = False
@@ -257,6 +269,24 @@ class TDLForest(TDL):
         self._set_report(y, predictor(Xv))
         self._row_predictor = predictor
         self._used_columns = sorted({c for rules in (positive or [], negative) for rule in rules for c, _ in rule})
+
+    def _fit_distill(self, X, y, Xv, yv, trees):
+        """Fit one tree to the forest's predictions (see the class docstring)."""
+        votes = oob_votes(trees, Xv, yv)
+        rows, labels = Xv, (votes > 0.5).astype(int)
+        if self.distill_source == "aug":
+            synthetic = augment_rows(Xv, self.distill_factor, self.distill_flip, self.random_state)
+            teacher = np.mean([clf.predict(synthetic) for clf, _ in trees], axis=0)
+            rows, labels = np.vstack([Xv, synthetic]), np.concatenate([labels, (teacher > 0.5).astype(int)])
+        if labels.sum() == 0 or labels.sum() == len(labels):  # the teacher is constant: nothing to distill
+            labels = yv
+            rows = Xv
+        index = [OWLNamedIndividual(f"http://distill/#{i}") for i in range(len(labels))]
+        X_student = pd.DataFrame(rows, columns=X.columns, index=index)
+        y_student = pd.DataFrame(labels, columns=y.columns, index=index)
+        original = (self.X, self.y)
+        self._single_tree(X_student, y_student, list(range(X.shape[1])), rows, labels)
+        self.X, self.y = original
 
     def _fit_best_tree(self, X, y, Xv, yv, trees):
         self._use_rules(X, y, Xv, yv, positive_leaf_rules(self._best_oob_tree(trees, yv, Xv)[0]))

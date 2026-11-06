@@ -16,7 +16,7 @@ import numpy as np
 from sklearn.tree import DecisionTreeClassifier
 
 #: Ways to use a forest in ``TDLForest(mode=...)``; see :class:`ontolearn.learners.tree_learner_forest.TDLForest`.
-FOREST_MODES = ("tree", "feature_selection", "rules", "vote", "forest_predictor", "best_tree", "pruned", "full_rules", "pruned_full", "pool")
+FOREST_MODES = ("tree", "feature_selection", "rules", "vote", "forest_predictor", "best_tree", "pruned", "full_rules", "pruned_full", "pool", "distill")
 
 Rule = Tuple[Tuple[int, bool], ...]
 
@@ -289,3 +289,27 @@ def prune_rules(rules: Sequence[Rule], X: np.ndarray, y: np.ndarray, tolerance: 
         else:
             count = count - masks[i] + mask
             rules[i], masks[i] = shorter, mask
+
+
+def oob_votes(trees: Sequence[Tuple[DecisionTreeClassifier, np.ndarray]], X: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """Out-of-bag vote of the forest on the training rows: the fraction of positive votes of the trees that did not
+    see the row. A row that every tree saw (rare) gets its true label. Unlike the vote of the whole forest on its own
+    training rows this is not inflated by memorisation."""
+    total, positive = np.zeros(len(y)), np.zeros(len(y))
+    for clf, oob in trees:
+        if len(oob):
+            total[oob] += 1
+            positive[oob] += clf.predict(X[oob])
+    return np.where(total > 0, positive / np.maximum(total, 1), y.astype(float))
+
+
+def augment_rows(X: np.ndarray, factor: int, flip: float, random_state: int) -> np.ndarray:
+    """`factor` noisy copies of every row of the binary matrix `X`, each bit flipped with probability `flip`.
+
+    Used to query a teacher where the training rows say nothing (Craven & Shavlik style: more teacher-labelled rows
+    make a student tree less dependent on the few labelled examples). The copies are not real individuals; only a
+    student's *shape* is learned from them."""
+    rng = np.random.RandomState(random_state)
+    copies = np.repeat(X, factor, axis=0)
+    flips = rng.rand(*copies.shape) < flip
+    return np.abs(copies - flips)

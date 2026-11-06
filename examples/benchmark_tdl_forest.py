@@ -75,6 +75,11 @@ for _recipe in POOL_RECIPES:
 _POOL_GRID = [{'pool_recipe': r, 'n_trees': 10, 'min_precision': q} for r in POOL_RECIPES for q in (0.7, 0.9)]
 TUNED['pool_t'] = ('pool', _POOL_GRID, 'hypothesis')
 TUNED['pool_l'] = ('pool', _POOL_GRID, 'hypothesis', LAMBDA)
+# distillation: one tree fitted to the forest's predictions (25 trees), untuned and tuned (student tree and forest size)
+for _src in ('oob', 'aug'):
+    UNTUNED[f'distill_{_src}'] = ('distill', {'distill_source': _src, 'n_trees': 25}, 'hypothesis')
+    TUNED[f'distill_{_src}_t'] = ('distill', [dict(g, distill_source=_src, n_trees=n) for n in (25, 100) for g in _TREE_GRID],
+                                  'hypothesis')
 CONFIGS = list(UNTUNED) + list(TUNED)
 BASELINES = {'untuned': 'tree', 'tuned': 'tree_t', 'derefinement, untuned': 'best_tree', 'derefinement, tuned': 'best_tree_t',
              'full-tree derefinement': 'full_rules'}  # what each family of configurations is compared to

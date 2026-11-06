@@ -150,6 +150,26 @@ def test_node_rules_cover_every_node_but_the_root():
     assert set(positive_leaf_rules(clf)) <= set(rules)  # the leaves are nodes
 
 
+def test_oob_votes_use_only_trees_that_did_not_see_the_row():
+    from ontolearn.learners.tdl_forest_utils import augment_rows, oob_votes
+    X, y = _toy()
+    trees = fit_bagged_trees(X, y, 15, None, {}, random_state=1)
+    votes = oob_votes(trees, X, y)
+    assert votes.shape == y.shape and ((0 <= votes) & (votes <= 1)).all()
+    # the signal is clean, so the honest vote is mostly right
+    assert ((votes > 0.5).astype(int) == y).mean() > 0.9
+    noisy = augment_rows(X, 3, 0.1, 0)
+    assert noisy.shape == (3 * len(y), X.shape[1]) and set(np.unique(noisy)) <= {0.0, 1.0}
+    assert 0.05 < (noisy != np.repeat(X, 3, axis=0)).mean() < 0.15
+    assert (augment_rows(X, 3, 0.1, 0) == noisy).all()  # deterministic
+
+
+def test_distill_source_is_validated():
+    kb, lp, pos, neg = _uncle()
+    with pytest.raises(ValueError):
+        TDLForest(knowledge_base=kb, mode='distill', distill_source='nonsense')
+
+
 def test_pool_recipe_is_validated():
     kb, lp, pos, neg = _uncle()
     with pytest.raises(ValueError):
@@ -213,6 +233,8 @@ def test_every_mode_learns_a_good_hypothesis(mode):
     ('pruned', {}),
     ('full_rules', {}),
     ('pruned_full', {'prune_tolerance': 0.05}),
+    ('distill', {'distill_source': 'oob'}),
+    ('distill', {'distill_source': 'aug', 'distill_factor': 2}),
     *[('pool', {'pool_recipe': r, 'min_precision': 0.7}) for r in ('leaves_pos', 'nodes_pos', 'leaves_neg', 'nodes_neg', 'mix', 'single_node')],
     ('vote', {'vote_trees': 3, 'kwargs_classifier': {'max_depth': 3}}),
 ])
