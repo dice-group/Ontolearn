@@ -16,9 +16,12 @@ import numpy as np
 from sklearn.tree import DecisionTreeClassifier
 
 #: Ways to use a forest in ``TDLForest(mode=...)``; see :class:`ontolearn.learners.tree_learner_forest.TDLForest`.
-FOREST_MODES = ("tree", "feature_selection", "rules", "vote", "forest_predictor", "best_tree", "pruned", "full_rules", "pruned_full")
+FOREST_MODES = ("tree", "feature_selection", "rules", "vote", "forest_predictor", "best_tree", "pruned", "full_rules", "pruned_full", "pool")
 
 Rule = Tuple[Tuple[int, bool], ...]
+
+#: Recipes of ``TDLForest(mode="pool", pool_recipe=...)``; see :meth:`ontolearn.learners.tree_learner_forest.TDLForest`.
+POOL_RECIPES = ("leaves_pos", "nodes_pos", "leaves_neg", "nodes_neg", "mix", "single_node")
 
 
 def fit_bagged_trees(X: np.ndarray, y: np.ndarray, n_trees: int, max_features, tree_kwargs: dict,
@@ -88,6 +91,43 @@ def positive_leaf_rules(clf: DecisionTreeClassifier) -> List[Rule]:
     return rules
 
 
+def negative_leaf_rules(clf: DecisionTreeClassifier) -> List[Rule]:
+    """The root-to-leaf paths of `clf` that end in a leaf that predicts the negative class."""
+    tree_ = clf.tree_
+    rules: List[Rule] = []
+
+    def visit(node: int, path: Tuple[Tuple[int, bool], ...]):
+        if tree_.children_left[node] == -1:
+            if clf.classes_[int(np.argmax(tree_.value[node, 0]))] != 1:
+                rules.append(path)
+            return
+        feature = int(tree_.feature[node])
+        visit(tree_.children_left[node], path + ((feature, False),))
+        visit(tree_.children_right[node], path + ((feature, True),))
+
+    visit(0, ())
+    return rules
+
+
+def node_rules(clf: DecisionTreeClassifier) -> List[Rule]:
+    """The paths to *every* node of `clf` except the root: the region of an internal node is a more general rule
+    than the leaves below it, and a node can be a good (or, negated, a good exclusion) rule on its own."""
+    tree_ = clf.tree_
+    rules: List[Rule] = []
+
+    def visit(node: int, path: Tuple[Tuple[int, bool], ...]):
+        if path:
+            rules.append(path)
+        if tree_.children_left[node] == -1:
+            return
+        feature = int(tree_.feature[node])
+        visit(tree_.children_left[node], path + ((feature, False),))
+        visit(tree_.children_right[node], path + ((feature, True),))
+
+    visit(0, ())
+    return rules
+
+
 def rule_mask(X: np.ndarray, rule: Rule) -> np.ndarray:
     """Boolean vector: which rows of `X` satisfy the conjunction `rule` (an empty rule covers every row)."""
     mask = np.ones(X.shape[0], dtype=bool)
@@ -96,18 +136,20 @@ def rule_mask(X: np.ndarray, rule: Rule) -> np.ndarray:
     return mask
 
 
-def candidate_rules(trees: Sequence[Tuple[DecisionTreeClassifier, np.ndarray]], X: np.ndarray, y: np.ndarray
-                    ) -> List[Tuple[Rule, float]]:
+def candidate_rules(trees: Sequence[Tuple[DecisionTreeClassifier, np.ndarray]], X: np.ndarray, y: np.ndarray,
+                    rule_source=None) -> List[Tuple[Rule, float]]:
     """All distinct positive-leaf rules of the trees with an honest precision estimate.
 
     The precision of a rule is measured on the out-of-bag rows of the tree it came from, with a Laplace correction
     ``(tp + 1) / (covered + 2)``: those rows did not shape the rule, so a rule that merely memorised its bootstrap
     sample does not look good. If a rule covers no out-of-bag row its precision on all rows is used instead.
+    `rule_source` maps a tree to its rules (default: the positive leaves). Pass ``y`` as ``1 - y`` together with
+    :func:`negative_leaf_rules` or :func:`node_rules` to collect rules that are precise about the *negative* class.
     A rule found by several trees keeps its best estimate. Output order: first occurrence, deterministic.
     """
     best = {}
     for clf, oob in trees:
-        for rule in positive_leaf_rules(clf):
+        for rule in (rule_source or positive_leaf_rules)(clf):
             if len(rule) == 0:
                 continue  # the all-covering rule says nothing; the greedy selection would always reject it
             covered = rule_mask(X[oob], rule)

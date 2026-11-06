@@ -67,6 +67,14 @@ TUNED['tree_l'] = ('tree', _TREE_GRID, 'hypothesis', LAMBDA)
 TUNED['pruned_full_l'] = ('pruned_full', _TOLERANCES, 'hypothesis', LAMBDA)
 TUNED['best_tree_t'] = ('best_tree', _TREE_GRID, 'hypothesis')
 TUNED['pruned_t'] = ('pruned', _TREE_GRID, 'hypothesis')
+# the pool of the rules of 10 bagged trees: one config per recipe (to see the best-of-recipes oracle in the report of
+# `pool_oracle.py`-style analyses) and one tuned over the recipes by inner CV
+from ontolearn.learners.tdl_forest_utils import POOL_RECIPES  # noqa: E402
+for _recipe in POOL_RECIPES:
+    UNTUNED[f'pool_{_recipe}'] = ('pool', {'pool_recipe': _recipe, 'n_trees': 10, 'min_precision': 0.7}, 'hypothesis')
+_POOL_GRID = [{'pool_recipe': r, 'n_trees': 10, 'min_precision': q} for r in POOL_RECIPES for q in (0.7, 0.9)]
+TUNED['pool_t'] = ('pool', _POOL_GRID, 'hypothesis')
+TUNED['pool_l'] = ('pool', _POOL_GRID, 'hypothesis', LAMBDA)
 CONFIGS = list(UNTUNED) + list(TUNED)
 BASELINES = {'untuned': 'tree', 'tuned': 'tree_t', 'derefinement, untuned': 'best_tree', 'derefinement, tuned': 'best_tree_t',
              'full-tree derefinement': 'full_rules'}  # what each family of configurations is compared to
@@ -197,14 +205,23 @@ def run_fold(task):
             predicted = set(kb.individuals(hypothesis)) & set(test_inds)
             length = len(owl_expression_to_dl(hypothesis))
         f1, accuracy = _scores(predicted, p_te, n_te)
-        rows.append(dict(problem=problem, repeat=repeat, fold=fold, config=name, f1=f1, accuracy=accuracy,
+        auc = logloss = None  # probabilistic quality of the model's own scores (the forest's vote fraction, a tree's leaf purity)
+        try:
+            from sklearn.metrics import log_loss, roc_auc_score
+            proba = np.clip(np.asarray(model.predict(test_inds, proba=True), dtype=float).ravel(), 1e-3, 1 - 1e-3)
+            truth = np.array([1 if i in p_te else 0 for i in test_inds])
+            auc, logloss = float(roc_auc_score(truth, proba)), float(log_loss(truth, proba, labels=[0, 1]))
+        except Exception:  # noqa: BLE001 - modes without probabilities
+            pass
+        rows.append(dict(problem=problem, repeat=repeat, fold=fold, config=name, f1=f1, accuracy=accuracy, auc=auc, logloss=logloss,
                          length=length, fit_time=fit_time, retrieval_time=None if retrieval[0] is None else min(retrieval), params=params if len(grid) > 1 else None,
                          n_test=len(test_inds), fell_back=model.fell_back))
     return rows
 
 
 def cmd_run(args):
-    tasks = [(p, r, k) for r in range(args.repeats) for k in range(FOLDS) for p in PROBLEMS]
+    tasks = [(p, r, k) for r in range(args.repeats) for k in range(FOLDS) for p in PROBLEMS
+             if not args.problems or p in args.problems.split(',')]
     done = set()
     try:
         with open(args.out) as f:
@@ -386,6 +403,7 @@ if __name__ == '__main__':
     ap.add_argument('--workers', type=int, default=16)
     ap.add_argument('--out', action='append', help='results file; `report` accepts several and merges them')
     ap.add_argument('--configs', help='run: comma separated configurations to run (default all)')
+    ap.add_argument('--problems', help='run: comma separated problems to run (default all)')
     a = ap.parse_args()
     a.out = a.out or ['tdl_forest_results.jsonl']
     if a.cmd == 'run':

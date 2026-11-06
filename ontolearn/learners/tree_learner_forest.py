@@ -12,9 +12,9 @@ from owlapy.owl_individual import OWLNamedIndividual
 from ontolearn.learning_problem import PosNegLPStandard
 from ontolearn.verbalizer import verbalize_learner_prediction
 
-from .tdl_forest_utils import (FOREST_MODES, candidate_rules, fit_bagged_trees, majority_subsets,
-                               positive_leaf_rules, positive_region_predictor, prune_rules, rule_mask,
-                               select_rules, top_features)
+from .tdl_forest_utils import (FOREST_MODES, POOL_RECIPES, candidate_rules, fit_bagged_trees, majority_subsets,
+                               negative_leaf_rules, node_rules, positive_leaf_rules, positive_region_predictor,
+                               prune_rules, rule_mask, select_rules, top_features)
 from .tree_learner import TDL, concepts_reducer
 
 logger = logging.getLogger(__name__)
@@ -52,6 +52,16 @@ class TDLForest(TDL):
         training F1 does not fall by more than ``prune_tolerance`` (:func:`prune_rules`). ``prune_tolerance=0`` only
         removes redundancy; larger values trade training F1 for shorter expressions and should be tuned by
         cross-validation.
+    ``"pool"``
+        A hypothesis built from the *pool* of rules of all trees (``pool_recipe``). A rule is the path to a node;
+        rules come from leaves (``leaves_*``) or from every node (``nodes_*``, so an internal node's more general
+        region is a candidate too), and each rule's precision is measured on the out-of-bag rows of its tree.
+        Positive rules (``*_pos``) are chosen by greedy set cover over the positives and united, as in ``"rules"``.
+        Negative rules (``*_neg``) are chosen by the same greedy cover over the *negatives*, and the hypothesis is the
+        complement of their union: whatever no precise negative rule excludes. ``"mix"`` unites positive node rules
+        and then removes the negatives they still cover with negative node rules: ``(⊔ P) ⊓ ¬(⊔ N)``.
+        ``"single_node"`` is the one node region (or its complement) with the best out-of-bag F1. Which recipe
+        wins on a problem is itself chosen by cross-validation in the benchmark.
     ``"vote"``
         The exact majority vote of ``vote_trees`` (3, 5 or 7) trees as a class expression: the union over all
         majority subsets of the intersection of the members' expressions. Exact, but its size is combinatorial in
@@ -80,7 +90,7 @@ class TDLForest(TDL):
 
     def __init__(self, knowledge_base, mode: str = "feature_selection", n_trees: int = 25, vote_trees: int = 5,
                  top_k: int = 30, min_precision: float = 0.8, max_features="sqrt", random_state: int = 0,
-                 prune_tolerance: float = 0.0, **kwargs):
+                 prune_tolerance: float = 0.0, pool_recipe: str = "nodes_pos", **kwargs):
         if mode not in FOREST_MODES:
             raise ValueError(f"mode must be one of {FOREST_MODES}. Currently: {mode!r}")
         if mode == "vote" and (vote_trees % 2 == 0 or not 3 <= vote_trees <= 7):
@@ -92,6 +102,9 @@ class TDLForest(TDL):
         self.n_trees, self.vote_trees, self.top_k = n_trees, vote_trees, top_k
         self.min_precision, self.max_features, self.random_state = min_precision, max_features, random_state
         self.prune_tolerance = prune_tolerance
+        if pool_recipe not in POOL_RECIPES:
+            raise ValueError(f"pool_recipe must be one of {POOL_RECIPES}. Currently: {pool_recipe!r}")
+        self.pool_recipe = pool_recipe
         self.forest: List = []  # fitted bagged trees ('vote', 'forest_predictor')
         self.selected_features: Optional[list] = None  # columns kept by 'feature_selection'
         self.fell_back = False
@@ -173,6 +186,77 @@ class TDLForest(TDL):
             self._single_tree(X, y, list(range(X.shape[1])), Xv, yv)
             return
         self._use_rules(X, y, Xv, yv, chosen)
+
+    def _fit_pool(self, X, y, Xv, yv, trees):
+        """Build the hypothesis of ``pool_recipe`` from the rules of all trees (see the class docstring)."""
+        recipe, floor = self.pool_recipe, self.min_precision
+        positive = negative = None  # lists of rules; None: not used
+        if recipe in ("leaves_pos", "nodes_pos", "mix"):
+            source = positive_leaf_rules if recipe == "leaves_pos" else node_rules
+            positive = select_rules(candidate_rules(trees, Xv, yv, source), Xv, yv, floor)
+        if recipe in ("leaves_neg", "nodes_neg"):
+            source = negative_leaf_rules if recipe == "leaves_neg" else node_rules
+            negative = select_rules(candidate_rules(trees, Xv, 1 - yv, source), Xv, 1 - yv, floor)
+        if recipe == "mix":
+            rows = np.any([rule_mask(Xv, r) for r in positive], axis=0) if positive else np.zeros(len(yv), dtype=bool)
+            if rows.any():
+                # precision from the out-of-bag rows of each tree (all rows); the cover only looks at what P covers
+                negative = select_rules(candidate_rules(trees, Xv, 1 - yv, node_rules), Xv[rows], 1 - yv[rows], floor)
+        if recipe == "single_node":
+            positive, negative = self._best_node(trees, Xv, yv)
+        if recipe in ("leaves_pos", "nodes_pos", "mix") and not positive:
+            logger.warning("mode='pool': no positive rule reached min_precision; falling back to a single tree.")
+            self.fell_back = True
+            self._single_tree(X, y, list(range(X.shape[1])), Xv, yv)
+            return
+        self._use_signed_rules(X, y, Xv, yv, positive, negative or [])
+
+    @staticmethod
+    def _best_node(trees, Xv, yv):
+        """The node region (positive) or its complement (negative) with the best out-of-bag F1, shorter first."""
+        best, best_key = None, None
+        for clf, oob in trees:
+            rows = oob if len(oob) > 0 else np.arange(len(yv))
+            for rule in node_rules(clf):
+                inside = rule_mask(Xv[rows], rule)
+                for complement in (False, True):
+                    predicted = ~inside if complement else inside
+                    tp = int((predicted & (yv[rows] == 1)).sum())
+                    f1 = 0.0 if tp == 0 else 2 * tp / (int(predicted.sum()) + int((yv[rows] == 1).sum()))
+                    key = (-f1, len(rule))
+                    if best_key is None or key < best_key:
+                        best, best_key = (rule, complement), key
+        rule, complement = best
+        return (None, [rule]) if complement else ([rule], [])
+
+    def _use_signed_rules(self, X, y, Xv, yv, positive, negative):
+        """Hypothesis ``(⊔ positive) ⊓ ¬(⊔ negative)``; ``positive=None`` stands for ⊤, an empty `negative` for no exclusion."""
+        thing = self.knowledge_base.generator.thing
+
+        def union(rules):
+            parts = [concepts_reducer([X.columns[c] if holds else X.columns[c].get_object_complement_of()
+                                       for c, holds in rule], OWLObjectIntersectionOf) if rule else thing
+                     for rule in rules]
+            return concepts_reducer(parts, OWLObjectUnionOf)
+
+        parts = []
+        if positive is not None:
+            parts.append(union(positive))
+        if negative:
+            parts.append(union(negative).get_object_complement_of())
+        expression = concepts_reducer(parts, OWLObjectIntersectionOf) if parts else thing
+
+        def predictor(rows):
+            keep = np.any([rule_mask(rows, r) for r in positive], axis=0) if positive is not None \
+                else np.ones(len(rows), dtype=bool)
+            if negative:
+                keep &= ~np.any([rule_mask(rows, r) for r in negative], axis=0)
+            return keep.astype(int)
+
+        self._set_hypotheses([expression])
+        self._set_report(y, predictor(Xv))
+        self._row_predictor = predictor
+        self._used_columns = sorted({c for rules in (positive or [], negative) for rule in rules for c, _ in rule})
 
     def _fit_best_tree(self, X, y, Xv, yv, trees):
         self._use_rules(X, y, Xv, yv, positive_leaf_rules(self._best_oob_tree(trees, yv, Xv)[0]))

@@ -8,7 +8,8 @@ from owlapy.owl_individual import OWLNamedIndividual
 from ontolearn.knowledge_base import KnowledgeBase
 from ontolearn.learners import TDL, TDLForest
 from ontolearn.learners.tdl_forest_utils import (candidate_rules, fit_bagged_trees, majority_subsets,
-                                                 positive_leaf_rules, positive_region_predictor, prune_rules,
+                                                 negative_leaf_rules, node_rules, positive_leaf_rules, positive_region_predictor,
+                                                 prune_rules,
                                                  rule_mask, rules_f1, select_rules, top_features)
 
 
@@ -129,6 +130,32 @@ def test_a_tree_that_predicts_positive_everywhere_gives_thing():
     assert model.predict_rows(X.values.astype(float)).tolist() == [1] * len(y)
 
 
+def test_positive_and_negative_leaf_rules_partition_the_rows():
+    X, y = _toy()
+    clf = fit_bagged_trees(X, y, 1, None, {'max_depth': 4})[0][0]
+    positive, negative = positive_leaf_rules(clf), negative_leaf_rules(clf)
+    inside_p = np.any([rule_mask(X, r) for r in positive], axis=0)
+    inside_n = np.any([rule_mask(X, r) for r in negative], axis=0)
+    assert not (inside_p & inside_n).any() and (inside_p | inside_n).all()  # a leaf is positive xor negative
+    # so the complement of the union of the negative leaves predicts exactly what the positive leaves predict
+    assert (~inside_n == inside_p).all()
+
+
+def test_node_rules_cover_every_node_but_the_root():
+    X, y = _toy()
+    clf = fit_bagged_trees(X, y, 1, None, {'max_depth': 3})[0][0]
+    rules = node_rules(clf)
+    assert len(rules) == clf.tree_.node_count - 1
+    assert all(len(r) >= 1 for r in rules)
+    assert set(positive_leaf_rules(clf)) <= set(rules)  # the leaves are nodes
+
+
+def test_pool_recipe_is_validated():
+    kb, lp, pos, neg = _uncle()
+    with pytest.raises(ValueError):
+        TDLForest(knowledge_base=kb, mode='pool', pool_recipe='nonsense')
+
+
 def test_majority_subsets_counts():
     assert len(majority_subsets(3)) == 3  # C(3, 2)
     assert len(majority_subsets(5)) == 10  # C(5, 3)
@@ -186,6 +213,7 @@ def test_every_mode_learns_a_good_hypothesis(mode):
     ('pruned', {}),
     ('full_rules', {}),
     ('pruned_full', {'prune_tolerance': 0.05}),
+    *[('pool', {'pool_recipe': r, 'min_precision': 0.7}) for r in ('leaves_pos', 'nodes_pos', 'leaves_neg', 'nodes_neg', 'mix', 'single_node')],
     ('vote', {'vote_trees': 3, 'kwargs_classifier': {'max_depth': 3}}),
 ])
 def test_row_predictions_equal_retrieving_the_hypothesis(mode, kwargs):
