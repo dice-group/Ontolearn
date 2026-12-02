@@ -35,6 +35,11 @@ date) and use that section as the basis for the GitHub release notes.
   if that is shorter). `tests/test_tdl_hypothesis_extraction.py` compares the modes on a synthetic KB.
 
 ### Fixed
+- `ALCSAT`/`SPELL` (`SATBaseLearner._convert_kb_to_structure`) keep the full class and object-property IRIs instead of
+  stripping them to their remainder and rebuilding them as `base_iri + "#" + remainder`. On ontologies with
+  slash-delimited or multi-namespace IRIs the rebuilt IRIs did not exist, so retrieving the instances of the learned
+  hypothesis could raise an `AttributeError`, and terms with the same remainder in different namespaces collided.
+  (#678, by @chenyangsu)
 - `TDL` with `use_inverse=True` no longer creates the feature `∀ r⁻.⊤` next to `∃ r⁻.⊤`. With the filler `⊤` it is a
   tautology (the reasoner returns every individual), but its column was set only for individuals that have a
   predecessor, so the training matrix disagreed with the reasoner on 123 of 26,752 cells of the Family `Uncle`
