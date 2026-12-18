@@ -304,6 +304,9 @@ class RRL:
         max_features: cap on the size of the feature bank.
         max_cuts: maximal number of numeric thresholds per data property.
         inner_folds: number of folds of the inner cross-validation that selects the rule-learning parameters.
+        select_tolerance: parameter settings within this F1 of the best cross-validated one are tied (see ``fit``).
+        noise_free_f1: best cross-validated F1 from which the data are treated as noise free (see ``fit``).
+        inner_repeats: how many times the inner cross-validation is repeated with different fold assignments.
         param_grid: iterable of ``(max_lits, min_precision, min_support)`` triples; ``None`` for the default grid.
         max_runtime: seconds per ``fit`` (the work is bounded by it; the best parameters found so far are used).
         random_state: seed of the inner fold assignment.
@@ -312,7 +315,7 @@ class RRL:
     DEFAULT_GRID = tuple(itertools.product((1, 2, 3, 5), (1.0, 0.9, 0.75), (1, 2, 3)))
 
     def __init__(self, knowledge_base: KnowledgeBase, max_depth: int = 3, max_features: int = 6000, max_cuts: int = 12,
-                 inner_folds: int = 5, param_grid: Optional[Sequence[Tuple[int, float, int]]] = None,
+                 inner_folds: int = 5, inner_repeats: int = 3, select_tolerance: float = 0.01, noise_free_f1: float = 0.0, param_grid: Optional[Sequence[Tuple[int, float, int]]] = None,
                  max_runtime: Optional[float] = 10, random_state: int = 1, verbose: int = 0):
         assert isinstance(knowledge_base, KnowledgeBase), "knowledge_base must be a KnowledgeBase"
         self.knowledge_base = knowledge_base
@@ -320,6 +323,9 @@ class RRL:
         self.max_features = max_features
         self.max_cuts = max_cuts
         self.inner_folds = inner_folds
+        self.inner_repeats = inner_repeats
+        self.select_tolerance = select_tolerance
+        self.noise_free_f1 = noise_free_f1
         self.param_grid = tuple(param_grid) if param_grid is not None else self.DEFAULT_GRID
         self.max_runtime = max_runtime
         self.random_state = random_state
@@ -336,9 +342,9 @@ class RRL:
             self._graph = KBGraph(self.knowledge_base)
         return self._graph
 
-    def _inner_folds(self, y: np.ndarray) -> List[Tuple[np.ndarray, np.ndarray]]:
+    def _inner_folds(self, y: np.ndarray, repeat: int = 0) -> List[Tuple[np.ndarray, np.ndarray]]:
         """Stratified (train_idx, valid_idx) pairs; fewer folds if a class is too small."""
-        rng = np.random.RandomState(self.random_state)
+        rng = np.random.RandomState(self.random_state + repeat)
         k = max(2, min(self.inner_folds, int(y.sum()), int((~y).sum())))
         fold = np.empty(len(y), dtype=int)
         for cls in (True, False):
@@ -393,20 +399,27 @@ class RRL:
         lengths[F:] += 1  # the complement costs one more symbol
 
         # (2) parameters by inner cross-validation
-        folds = self._inner_folds(y)
-        best, best_key = None, None
+        folds = [fold for r in range(self.inner_repeats) for fold in self._inner_folds(y, r)]
+        results = []
         for params in self.param_grid:
-            if deadline is not None and time.time() > deadline and best is not None:
+            if deadline is not None and time.time() > deadline and results:
                 break
             max_lits, min_prec, min_sup = params
             scores = []
             for tr, va in folds:
                 rules = learn_rules(L[tr], y[tr], lengths, max_lits, min_prec, min_sup)
                 scores.append(f1(rules_cover(L[va], rules), y[va]) if rules else 0.0)
-            # higher mean F1 first; ties: fewer literals, higher precision, larger support
-            key = (round(float(np.mean(scores)), 6), -max_lits, min_prec, min_sup)
-            if best_key is None or key > best_key:
-                best, best_key = params, key
+            results.append((float(np.mean(scores)), params))
+        # Every parameter setting within `select_tolerance` of the best cross-validated F1 is equally good as far as
+        # the data can tell. If the best cross-validated F1 is at least `noise_free_f1` the data look noise free and the
+        # most exact setting wins (highest precision, smallest support threshold, then fewest literals); otherwise the
+        # simplest one wins (fewest literals, then the largest support, then the highest precision).
+        top = max(score for score, _ in results)
+        near = [params for score, params in results if score >= top - self.select_tolerance]
+        if top >= self.noise_free_f1:
+            best = min(near, key=lambda q: (-q[1], q[2], q[0]))
+        else:  # noisy data: the simplest rules that do as well, supported by many examples
+            best = min(near, key=lambda q: (q[0], -q[2], -q[1]))
         self.best_params = best
 
         # (3) final rules on all examples
