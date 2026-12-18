@@ -20,6 +20,17 @@ pip install ontolearn
 This will download and install the latest release version of Ontolearn
 and all its dependencies from <https://pypi.org/project/ontolearn/>.
 
+The neural learners (NCES, NCES2, ROCES, CLIP, Drill, NERO) also need torch and
+transformers, which are not installed by default. Install them with:
+
+```shell
+pip install "ontolearn[neural]"
+# or, for a CPU-only torch (much smaller download):
+pip install "ontolearn[neural]" --extra-index-url https://download.pytorch.org/whl/cpu
+```
+
+Using a neural learner without them raises an `ImportError` that says what to install.
+
 ## Installation From Source
 
 To download the Ontolearn source code, you will also need to have a
@@ -50,6 +61,10 @@ environment and installing the dependencies.
 * -> Install the dependencies
   ```shell
   pip install -e .
+  # with the neural learners' dependencies (torch, transformers):
+  pip install -e ".[neural]"
+  # everything, as the tests need:
+  pip install -e ".[full]"
   ```
   
 Now you are ready to develop on Ontolearn or use the library!

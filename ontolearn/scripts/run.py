@@ -23,6 +23,8 @@
 # -----------------------------------------------------------------------------
 
 
+from __future__ import annotations  # the Drill/NCES annotations below need no torch at import time
+
 import argparse
 import glob
 from fastapi import FastAPI
@@ -36,8 +38,11 @@ from ontolearn.utils import compute_f1_score
 from ontolearn.knowledge_base import KnowledgeBase
 from ontolearn.triple_store import TripleStore
 from ontolearn.learning_problem import PosNegLPStandard
-from ontolearn.learners import Drill, TDL
-from ontolearn.learners import NCES
+from ontolearn.learners import TDL
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:  # Drill and NCES need the 'neural' extra: imported where they are used
+    from ontolearn.learners import Drill, NCES
 from ontolearn.metrics import F1
 from ontolearn.verbalizer import LLMVerbalizer
 from owlapy import owl_expression_to_dl
@@ -65,8 +70,9 @@ async def root():
     return {"response": "Ontolearn Service is Running"}
 
 
-def get_drill(data: dict):
+def get_drill(data: dict) -> Drill:
     """ Initialize DRILL """
+    from ontolearn.learners import Drill
     # (1) Init DRILL.
     global kb
     drill = Drill(knowledge_base=kb,
@@ -96,6 +102,7 @@ def get_drill(data: dict):
 
 def get_nces(data: dict) -> NCES:
     """ Load NCES """
+    from ontolearn.learners import NCES
     global kb
     global args
     #assert args.path_knowledge_base.endswith(".owl"), "NCES supports only a knowledge base file with extension .owl"

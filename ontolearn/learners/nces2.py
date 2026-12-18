@@ -24,6 +24,7 @@
 
 """NCES2: Neural Class Expression Synthesis in ALCHIQ(D)."""
 
+import ontolearn._neural_deps  # noqa: F401  (raises a clear ImportError if torch/transformers are missing)
 import logging
 import os
 import json

@@ -23,6 +23,7 @@
 # -----------------------------------------------------------------------------
 
 """NCES utils."""
+import ontolearn._neural_deps  # noqa: F401  (raises a clear ImportError if torch/transformers are missing)
 import os
 import random
 import numpy as np

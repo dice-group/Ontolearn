@@ -24,6 +24,7 @@
 
 """CLIP: Concept Learner with Integrated Length Prediction."""
 
+import ontolearn._neural_deps  # noqa: F401  (raises a clear ImportError if torch/transformers are missing)
 import os
 import time
 import pandas as pd

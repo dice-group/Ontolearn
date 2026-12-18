@@ -22,6 +22,7 @@
 # SOFTWARE.
 # -----------------------------------------------------------------------------
 
+import ontolearn._neural_deps  # noqa: F401  (raises a clear ImportError if torch/transformers are missing)
 import torch, torch.nn as nn
 from ontolearn.nces_modules import ISAB, PMA
 

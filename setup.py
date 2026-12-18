@@ -24,6 +24,7 @@
 
 """
 # Min version                  : pip3 install -e .
+# Neural learners              : pip3 install -e .["neural"]   (NCES, NCES2, ROCES, CLIP, Drill, NERO: torch, transformers)
 # Full version (to be reduced) : pip3 install -e .["full"]
 # Document version             : pip3 install -e .["doc"]
 """
@@ -78,13 +79,12 @@ def deps_list(*pkgs):
 extras = dict()
 extras["min"] = deps_list(
     "matplotlib",
-    "torch",
     "rdflib",
     "pandas",
     "sortedcontainers",
     "owlapy",
     "flask",  # Drill, NCES
-    "tqdm", "transformers",  # NCES
+    "tqdm",
     "deap",  # Evolearner
     "fastapi",
     "uvicorn",
@@ -103,7 +103,11 @@ extras["doc"] = (deps_list("sphinx",
                            "sphinxcontrib-plantuml",
                            "plantuml-local-client", "myst-parser"))
 
-extras["full"] = (extras["min"] + deps_list("httpx", "pytest", "ontosample", "ruff", "dicee"))
+# The neural learners (NCES, NCES2, ROCES, CLIP, Drill, NERO) need torch and transformers.
+# They are not installed by default: torch from PyPI pulls ~2.5 GB of CUDA libraries.
+extras["neural"] = deps_list("torch", "transformers")
+
+extras["full"] = (extras["min"] + extras["neural"] + deps_list("httpx", "pytest", "ontosample", "ruff", "dicee"))
 
 setup(
     name="ontolearn",

@@ -44,7 +44,7 @@ from ontolearn.abstracts import AbstractNode
 from ontolearn.learners.base import BaseConceptLearner
 from ontolearn.utils.static_funcs import compute_f1_score, get_file_base_name, prepare_output_path
 from .learners import CELOE, OCEL
-from ontolearn.learners import EvoLearner, NCES
+from ontolearn.learners import EvoLearner
 from ontolearn.ea_algorithms import EASimple
 from ontolearn.ea_initialization import EARandomWalkInitialization, EARandomInitialization, RandomInitMethod
 from ontolearn.fitness_functions import LinearPressureFitness
@@ -68,7 +68,7 @@ metrics = {'f1': F1,
 models = {'celoe': CELOE,
           'ocel': OCEL,
           'evolearner': EvoLearner,
-          'nces': NCES,
+          'nces': None,  # NCES needs the 'neural' extra: imported on use, see _learner_type
           'tdl': TDL}
 
 heuristics = {'celoe': CELOEHeuristic,
@@ -201,11 +201,19 @@ class Trainer:  # pragma: no cover
         self.learner.save_best_hypothesis(n, path, rdf_format)
 
 
+def _learner_type(name):
+    """The learner class for ``name``; NCES is imported only here, as it needs torch."""
+    if name == 'nces':
+        from ontolearn.learners import NCES
+        return NCES
+    return models[name]
+
+
 def execute(args): # pragma: no cover
     args.knowledge_base_path = os.path.abspath(args.knowledge_base_path)
 
     args_d = args.__dict__
-    learner_type = models[args.model]
+    learner_type = _learner_type(args.model)
     optargs = {}
     if args.sparql_endpoint:
         kb = TripleStore(args.sparql_endpoint)
@@ -273,6 +281,7 @@ def execute(args): # pragma: no cover
                 trainer.save_best_hypothesis()
 
         elif args.model in ["nces"]:
+            from ontolearn.learners import NCES
             model = NCES(knowledge_base_path=args.knowledge_base_path,
                     quality_func=F1(),
                     load_pretrained=True,
