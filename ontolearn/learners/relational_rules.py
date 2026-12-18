@@ -67,7 +67,7 @@ class KBGraph:
         self.n = n
         self.class_ext: Dict[OWLClass, np.ndarray] = {}
         thing = kb.generator.thing
-        for c in kb.get_concepts():
+        for c in sorted(kb.get_concepts(), key=lambda c: c.str):
             if c == thing:
                 continue
             ext = np.zeros(n, dtype=bool)
@@ -78,7 +78,7 @@ class KBGraph:
             if 0 < ext.sum() < n:
                 self.class_ext[c] = ext
         self.edges: Dict = {}
-        for p in kb.get_object_properties():
+        for p in sorted(kb.get_object_properties(), key=lambda p: p.str):
             src, dst = [], []
             for i, k in self.index.items():
                 for j in kb.get_object_property_values(i, p):
@@ -91,7 +91,7 @@ class KBGraph:
                 self.edges[p] = (s, d)
                 self.edges[p.get_inverse_property()] = (d, s)
         self.data_values: Dict = {}
-        for dp in kb.get_data_properties():
+        for dp in sorted(kb.get_data_properties(), key=lambda p: p.str):
             ids, vals = [], []
             for i, k in self.index.items():
                 for lit in kb.get_data_property_values(i, dp):
@@ -363,8 +363,9 @@ class RRL:
         deadline = None if budget is None else start + 0.9 * budget
         graph = self.graph
         thing, nothing = self.knowledge_base.generator.thing, self.knowledge_base.generator.nothing
-        pos = [i for i in learning_problem.pos if i in graph.index]
-        neg = [i for i in learning_problem.neg if i in graph.index]
+        # sorted: the example order must not depend on the hash seed (set iteration order), the inner folds follow it
+        pos = sorted((i for i in learning_problem.pos if i in graph.index), key=lambda i: i.str)
+        neg = sorted((i for i in learning_problem.neg if i in graph.index), key=lambda i: i.str)
         if not pos or not neg:
             self.rules = [thing if pos else nothing]
             self.hypothesis = self.rules[0]
