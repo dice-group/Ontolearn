@@ -90,21 +90,49 @@ Example:
     >>> model.fit(pos_examples, neg_examples)
 """
 
+import importlib
+
 from .base import BaseConceptLearner, RefinementBasedConceptLearner
 from .alcsat import ALCSAT
 from .celoe import CELOE
-from .clip import CLIP
-from .drill import Drill
 from .evolearner import EvoLearner
-from .nces import NCES
-from .nces2 import NCES2
-from .nero import NERO
 from .ocel import OCEL
-from .roces import ROCES
 from .sparql_query_learner import SPARQLQueryLearner
 from .spell import SPELL
 from .tree_learner import TDL
 from .tree_learner_refinement_inherit import TDL_refinement
+
+# The neural learners need torch and transformers, which are optional:
+# pip install "ontolearn[neural]". They are imported on first use, so importing this
+# package, or a learner that needs neither, works without them. Using one without its
+# dependencies raises an ImportError that names the learner and says what to install.
+_NEURAL_LEARNERS = {
+    'CLIP': '.clip',
+    'Drill': '.drill',
+    'NCES': '.nces',
+    'NCES2': '.nces2',
+    'NERO': '.nero',
+    'ROCES': '.roces',
+}
+
+
+def __getattr__(name):
+    if name in _NEURAL_LEARNERS:
+        try:
+            module = importlib.import_module(_NEURAL_LEARNERS[name], __name__)
+        except ImportError as e:
+            if not getattr(e, "name", None):  # ours, from ontolearn._neural_deps: add the learner
+                raise ImportError(f"{name}: {e}") from e
+            raise
+        learner = getattr(module, name)
+        globals()[name] = learner  # later look-ups skip __getattr__
+        return learner
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__():
+    return sorted(set(globals()) | set(_NEURAL_LEARNERS))
+
 
 __all__ = [
     'BaseConceptLearner',

@@ -24,6 +24,7 @@
 
 """The base class of NCES."""
 
+import ontolearn._neural_deps  # noqa: F401  (raises a clear ImportError if torch/transformers are missing)
 from ontolearn.knowledge_base import KnowledgeBase
 from owlapy.render import DLSyntaxObjectRenderer
 from owlapy.parser import DLSyntaxParser

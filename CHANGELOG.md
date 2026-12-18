@@ -11,6 +11,15 @@ date) and use that section as the basis for the GitHub release notes.
 
 ## [Unreleased]
 
+### Changed
+- **torch and transformers are no longer installed by default.** They moved from `install_requires` to a new
+  `neural` extra: `pip install "ontolearn[neural]"` (`full` includes it). torch from PyPI pulled ~2.5 GB of CUDA
+  libraries into every install, although only the neural learners (NCES, NCES2, ROCES, CLIP, Drill, NERO) use it;
+  a default install is now ~0.7 GB. `ontolearn.learners` loads those six learners on first use, so importing the
+  package or any other learner, `ontolearn.executor` or the `ontolearn-webservice` script works without torch;
+  using a neural learner without it raises an `ImportError` that names the extra to install
+  (`ontolearn/_neural_deps.py`). Code that already installs torch is unaffected.
+
 ### Added
 - `TDL(hypothesis_extraction="pruned_leaves", prune_tolerance=0.0)`: the `predicted_leaves` expression derefined on
   the training examples by reduced-error pruning (`ontolearn.learners.tdl_pruning.prune_rules`; drops literals and

@@ -24,6 +24,7 @@
 
 """Data structures."""
 
+import ontolearn._neural_deps  # noqa: F401  (raises a clear ImportError if torch/transformers are missing)
 import logging
 import torch
 import torch.nn.functional as F

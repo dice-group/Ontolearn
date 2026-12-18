@@ -25,6 +25,7 @@
 """NCES modules."""
 # From https://github.com/juho-lee/set_transformer
 
+import ontolearn._neural_deps  # noqa: F401  (raises a clear ImportError if torch/transformers are missing)
 import torch
 import torch.nn as nn
 import torch.nn.functional as F

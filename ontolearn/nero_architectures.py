@@ -1,3 +1,4 @@
+import ontolearn._neural_deps  # noqa: F401  (raises a clear ImportError if torch/transformers are missing)
 import torch
 from torch import nn
 import math
