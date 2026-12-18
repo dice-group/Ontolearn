@@ -13,7 +13,7 @@ import pandas as pd
 from ontolearn.knowledge_base import KnowledgeBase
 from ontolearn.learners import CELOE, EvoLearner, NCES, NCES2, ROCES, CLIP, ALCSAT, SPELL, NERO
 from ontolearn.refinement_operators import ModifiedCELOERefinement
-from ontolearn.learners import Drill, TDL, OCEL, TDL_refinement
+from ontolearn.learners import Drill, TDL, OCEL, TDL_refinement, RRL
 from ontolearn.learning_problem import PosNegLPStandard
 from ontolearn.metrics import F1
 from owlapy.owl_individual import OWLNamedIndividual, IRI
@@ -78,6 +78,10 @@ def dl_concept_learning(args):
                 max_runtime=args.max_runtime,
                 verbose=0)
         
+    if not args.learner_types or 'rrl' in args.learner_types:
+        rrl = RRL(knowledge_base=kb,
+                  max_runtime=args.max_runtime)
+
     if not args.learner_types or 'tdl_refinement' in args.learner_types:
         tdl_refinement = TDL_refinement(knowledge_base=kb,
                             kwargs_classifier={"random_state": 1},
@@ -306,6 +310,30 @@ def dl_concept_learning(args):
                 print(f"TDL Test Quality: {test_f1_tdl:.3f}", end="\t")
                 print(f"TDL Runtime: {rt_tdl:.3f}")
 
+            if not args.learner_types or 'rrl' in args.learner_types:
+                print("RRL starts..", end="\t")
+                start_time = time.time()
+                # () Fit model on training dataset
+                pred_rrl = rrl.fit(train_lp).best_hypotheses(n=1)
+                print("RRL ends..", end="\t")
+                rt_rrl = time.time() - start_time
+
+                # () Quality on the training data
+                train_f1_rrl = compute_f1_score(individuals=frozenset({i for i in kb.individuals(pred_rrl)}),
+                                                pos=train_lp.pos,
+                                                neg=train_lp.neg)
+                # () Quality on test data
+                test_f1_rrl = compute_f1_score(individuals=frozenset({i for i in kb.individuals(pred_rrl)}),
+                                               pos=test_lp.pos,
+                                               neg=test_lp.neg)
+
+                data.setdefault("Train-F1-RRL", []).append(train_f1_rrl)
+                data.setdefault("Test-F1-RRL", []).append(test_f1_rrl)
+                data.setdefault("RT-RRL", []).append(rt_rrl)
+                print(f"RRL Train Quality: {train_f1_rrl:.3f}", end="\t")
+                print(f"RRL Test Quality: {test_f1_rrl:.3f}", end="\t")
+                print(f"RRL Runtime: {rt_rrl:.3f}")
+
             if not args.learner_types or 'tdl_refinement' in args.learner_types:
                 print("TDL Refinement starts..", end="\t")
                 start_time = time.time()
@@ -505,7 +533,7 @@ if __name__ == '__main__':
     parser.add_argument("--kb", type=str, required=True,
                         help="Knowledge base")
     parser.add_argument("--learner_types", type=str, nargs='*', default=None, 
-                        choices=["celoe", "ocel", "evolearner", "drill", "nces", "tdl", "tdl_refinement", "nces2", "roces", "clip", "alcsat", "spell", "nero"],
+                        choices=["celoe", "ocel", "evolearner", "drill", "nces", "tdl", "tdl_refinement", "rrl", "nces2", "roces", "clip", "alcsat", "spell", "nero"],
                         help="List of available concept learning models")
     parser.add_argument("--path_drill_embeddings", type=str, default=None)
     parser.add_argument("--path_of_nces_embeddings", type=str, default=None)

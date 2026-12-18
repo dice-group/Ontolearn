@@ -12,6 +12,19 @@ date) and use that section as the basis for the GitHub release notes.
 ## [Unreleased]
 
 ### Added
+- `RRL` (`ontolearn/learners/relational_rules.py`): a relational rule learner. The knowledge base is read once
+  into a graph, so the extension of a class expression is a boolean vector over the individuals; a feature bank of
+  atomic classes, data restrictions and nested `∃r.F` / `∃r⁻.F` (depth 3) is built bottom-up, and the hypothesis is
+  the union of conjunctive rules learnt by FOIL-gain sequential covering. Its rule length, precision and support
+  are chosen by a repeated stratified cross-validation **inside the training examples**, not by the training score.
+  No reasoner call per candidate and no time-bounded search, so a fit takes 0.06 s on Family and 0.4 s on
+  Mutagenesis and the result does not depend on how much search fits into `max_runtime`; it is deterministic across
+  hash seeds. **Written by an AI agent in one 78-minute session as an experiment** (see `RESULTS.md`), and **not a
+  published, peer-reviewed algorithm**: under stratified 10-fold CV it ties EvoLearner on Family (0.995 test F1,
+  30x faster), loses to it on Mutagenesis (0.942 vs 0.956) and overfits on Carcinogenesis (train 0.987, test 0.669,
+  below CELOE/OCEL at 0.704 — which there learn `⊤`). Opt-in, nothing existing is changed; `cv_results/` holds the
+  data and the logs.
+- `examples/concept_learning_cv_evaluation.py`: the `rrl` key for `--learner_types`.
 - `TDL(hypothesis_extraction="pruned_leaves", prune_tolerance=0.0)`: the `predicted_leaves` expression derefined on
   the training examples by reduced-error pruning (`ontolearn.learners.tdl_pruning.prune_rules`; drops literals and
   whole conjunctions while the training F1 stays within `prune_tolerance`). **Not part of the published,
