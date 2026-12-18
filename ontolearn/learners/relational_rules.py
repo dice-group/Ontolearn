@@ -92,7 +92,7 @@ class KBGraph:
                 self.edges[p.get_inverse_property()] = (d, s)
         self.data_values: Dict = {}
         for dp in kb.get_data_properties():
-            ids, vals, dtype = [], [], None
+            ids, vals = [], []
             for i, k in self.index.items():
                 for lit in kb.get_data_property_values(i, dp):
                     ids.append(k)
