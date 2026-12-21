@@ -29,6 +29,7 @@ This module implements NERO, a neural-symbolic concept learner that combines
 neural networks with symbolic reasoning for OWL class expression learning.
 """
 
+import ontolearn._neural_deps  # noqa: F401  (raises a clear ImportError if torch/transformers are missing)
 from typing import Dict, Iterable, List, Set, Tuple, Optional
 import time
 import torch

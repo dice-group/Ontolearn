@@ -24,6 +24,7 @@
 
 """ROCES: Robust Class Expression Synthesis in Description Logics via Iterative Sampling."""
 
+import ontolearn._neural_deps  # noqa: F401  (raises a clear ImportError if torch/transformers are missing)
 from typing import Optional
 
 from ontolearn.abstracts import AbstractScorer
