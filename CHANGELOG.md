@@ -24,6 +24,12 @@ date) and use that section as the basis for the GitHub release notes.
   the hyperparameters, scoring under the reasoner's semantics and problem-level statistics (20 problems). Result: no
   forest mode beats the single tree; tuned vs. tuned the best (`forest_vote`) is -0.003 F1 (95% CI [-0.012, +0.006]),
   the others are worse. Kept as an opt-in experiment, not a recommendation.
+  Two more modes: `"pool"` (a pool of the rules of every node of `n_trees` bagged trees, positive and negative, with
+  `pool_recipe` choosing which nodes enter and how they combine, filtered by out-of-bag precision) and `"distill"` (one
+  tree fitted to the forest's out-of-bag predictions, `distill_source="oob"`, or to its predictions on augmented rows,
+  `"aug"`). Same benchmark (`f_pool_distill.jsonl.gz`): every pool and distill configuration is worse than the single
+  tree, untuned by -0.016 to -0.049 F1 vs. `tree`, tuned by -0.031 to -0.057 vs. `tree_t` (Holm p ≤ 0.02 for all
+  tuned ones), and most return longer expressions. Negative result, recorded so it is not repeated.
 - `EvoLearner(selection='lexicase')`: lexicase parent selection (`ontolearn.ea_semantic.lexicase_select`), which
   filters the population on randomly ordered examples and breaks ties toward the shortest tree, so specialists
   that solve different subsets of the examples survive. Every evaluated individual now carries a per-example
