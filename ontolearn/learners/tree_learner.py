@@ -344,6 +344,13 @@ recall matters (it keeps every leaf that holds a positive example).
 """
 
 
+def _stratified_order(n_pos: int, n_neg: int) -> List[int]:
+    """Indices 0..n_pos+n_neg-1 (positives first, then negatives) in an order that interleaves the two classes in
+    proportion, so that every prefix holds about the same share of positives as the whole. Deterministic."""
+    keys = [((i + 0.5) / n_pos, 0, i) for i in range(n_pos)] + [((j + 0.5) / n_neg, 1, n_pos + j) for j in range(n_neg)]
+    return [index for _, _, index in sorted(keys)]
+
+
 class TDL:
     """Tree-based Description Logic Concept Learner"""
 
@@ -418,6 +425,8 @@ class TDL:
         self.clf = None
         self.kwargs_classifier = kwargs_classifier if kwargs_classifier else dict()
         self.max_runtime = max_runtime
+        # True after a fit in which max_runtime ran out during feature extraction (only part of the examples was used)
+        self.timed_out = False
         self.features = None
         # best pred
         self.disjunction_of_conjunctive_concepts = None
@@ -490,12 +499,21 @@ class TDL:
         # () Grouped str dl concepts given str individuals.
         individuals_to_feature_mapping = dict()
         
+        if start_time is None:
+            start_time = time.time()
+        # max_runtime is a budget, not an abort: once it is spent, feature extraction stops and the matrix is built for
+        # the individuals processed so far (a prefix of `individuals`), so the caller can still train a tree.
+        self.timed_out = False
+        processed = []
         for owl_named_individual in make_iterable_verbose(individuals,
                                        verbose=self.verbose,
                                        desc="Extracting information about examples"):
-            #check if max_runtime exceeded
             if self.max_runtime and (time.time() - start_time > self.max_runtime):
-                raise RuntimeError(f"Execution terminated: max_runtime of {self.max_runtime} seconds exceeded.")
+                self.timed_out = True
+                logger.warning(f"max_runtime of {self.max_runtime} seconds reached during feature extraction: "
+                               f"continuing with the {len(processed)} of {len(individuals)} examples processed so far.")
+                break
+            processed.append(owl_named_individual)
 
             # Extract base expressions from ABox
             for owl_class_expression in self.knowledge_base.abox(individual=owl_named_individual, mode="expression"):
@@ -516,7 +534,7 @@ class TDL:
             if self.use_card_restrictions:
                 self._extract_cardinality_features(owl_named_individual, features, individuals_to_feature_mapping)
 
-        if len(features) == 0:
+        if len(features) == 0 and not self.timed_out:
             num_individuals = len(list(make_iterable_verbose(individuals)))
             error_msg = (
                 "First hop features cannot be extracted.\n"
@@ -555,27 +573,19 @@ class TDL:
         # Sort by the DL string: the insertion order of `features` follows set iteration inside the knowledge base
         # (hash-seed dependent). A fixed column order makes tie-breaking in the decision tree, and hence the learned
         # expression, reproducible across processes.
-        features_list = [features[k] for k in sorted(features)]
-       
-        # Construct binary feature matrix
+        feature_keys = sorted(features)  # the keys are the DL renderings of the features
+        features_list = [features[k] for k in feature_keys]
+
+        # Construct binary feature matrix (one row per processed individual; not interrupted by max_runtime, since every
+        # row must be complete)
         X = []
-        for owl_named_individual in make_iterable_verbose(individuals,
+        for owl_named_individual in make_iterable_verbose(processed,
                                        verbose=self.verbose,
                                        desc="Constructing Training Data"):
-            if self.max_runtime and (time.time() - start_time > self.max_runtime):
-                raise RuntimeError(f"Execution terminated: max_runtime of {self.max_runtime} seconds exceeded.")
+            features_of_owl_named_individual = individuals_to_feature_mapping.get(owl_named_individual.str, set())
+            X.append([1.0 if k in features_of_owl_named_individual else 0.0 for k in feature_keys])
 
-            binary_sparse_representation = []
-            features_of_owl_named_individual = individuals_to_feature_mapping[owl_named_individual.str]
-
-            for owl_class_expression in features_list:
-                if owl_expression_to_dl(owl_class_expression) in features_of_owl_named_individual:
-                    binary_sparse_representation.append(1.0)
-                else:
-                    binary_sparse_representation.append(0.0)
-            X.append(binary_sparse_representation)
-        
-        X = np.array(X)
+        X = np.array(X).reshape(len(processed), len(features_list))
         return X, features_list
 
     def _extract_inverse_property_features(self, individual: OWLNamedIndividual, 
@@ -695,16 +705,27 @@ class TDL:
         y = [1.0 for _ in positive_examples] + [0.0 for _ in negative_examples]
         # (3) Iterate over examples to extract unique features.
         examples = positive_examples + negative_examples
-        # For the sake of convenience. sort features in ascending order of string lengths of DL representations.
-        X, features = self.extract_expressions_from_owl_individuals(examples, start_time)
+        # The examples are processed in a stratified, interleaved order, so that if max_runtime cuts feature extraction
+        # short, the examples processed so far still hold positives and negatives in proportion. The rows of X are put
+        # back in the order of `examples`, so without a timeout the training data is the same as before.
+        order = _stratified_order(len(positive_examples), len(negative_examples))
+        X_processed, features = self.extract_expressions_from_owl_individuals([examples[i] for i in order], start_time)
+        used = sorted(order[:len(X_processed)])
+        rank = {i: r for r, i in enumerate(order)}
+        X = X_processed[[rank[i] for i in used]] if len(used) else X_processed
         # (4) Creating a tabular data for the binary classification problem.
-        # X = self.construct_sparse_binary_representations(features, examples, examples_to_features)
         self.features = features
-        X = pd.DataFrame(data=X, index=examples, columns=self.features)
-        y = pd.DataFrame(data=y, index=examples, columns=["label"])
+        X = pd.DataFrame(data=X, index=[examples[i] for i in used], columns=self.features)
+        y = pd.DataFrame(data=[y[i] for i in used], index=[examples[i] for i in used], columns=["label"])
         # Remove redundant columns
         same_value_columns = X.apply(lambda col: col.nunique() == 1)
         X = X.loc[:, ~same_value_columns]
+        if self.timed_out and y["label"].nunique() < 2:
+            # The timeout came before both classes were processed (a learning problem with a single class and no
+            # timeout keeps its previous behaviour)
+            logger.warning("max_runtime was reached before examples of both classes were processed: falling back to "
+                           "the trivial hypothesis (Thing).")
+            X = X.iloc[:, :0]
         self.features = X.columns.values.tolist()
         return X, y
 
@@ -929,7 +950,10 @@ class TDL:
                            "feature extractors (inverse properties, data properties, nominals, cardinality restrictions).")
             self.clf = None
             return
-        if self.grid_search_over:
+        if self.grid_search_over and getattr(self, "timed_out", False):
+            logger.warning("max_runtime was reached during feature extraction: skipping the grid search, training with "
+                           "kwargs_classifier as given.")
+        elif self.grid_search_over:
             grid_search = sklearn.model_selection.GridSearchCV(
                 tree.DecisionTreeClassifier(**self.kwargs_classifier),
                 param_grid=self.grid_search_over, **self.kwargs_grid_search).fit(X.values, y.values)
@@ -1003,7 +1027,11 @@ class TDL:
         (5) Union (4)
 
         :param learning_problem: The learning problem
-        :param max_runtime:total runtime of the learning
+        :param max_runtime: time budget in seconds for feature extraction, the expensive step. When it runs out, the
+            remaining examples are skipped, a warning is logged, ``timed_out`` is set, and the tree is trained on the
+            examples processed so far (examples are processed alternating between positives and negatives, so both
+            classes are represented). If those hold a single class the hypothesis is ``⊤``. Training the tree and
+            building the class expression are not interrupted, and grid search is skipped after a timeout.
 
         """
         assert learning_problem is not None, "Learning problem cannot be None."

@@ -19,6 +19,14 @@ date) and use that section as the basis for the GitHub release notes.
   package or any other learner, `ontolearn.executor` or the `ontolearn-webservice` script works without torch;
   using a neural learner without it raises an `ImportError` that names the extra to install
   (`ontolearn/_neural_deps.py`). Code that already installs torch is unaffected.
+- **`TDL(max_runtime=...)` is a budget, no longer an abort** (#682). When it runs out during feature extraction,
+  `fit` no longer raises `RuntimeError` (which ended a whole `concept_learning_cv_evaluation.py` run): it logs a
+  warning, sets `timed_out`, and trains the tree on the examples processed so far, like the other learners return
+  their best hypothesis so far. Examples are processed alternating between positives and negatives in proportion, so
+  a partial run holds both classes; if it holds only one, the hypothesis is `⊤`. Grid search is skipped after a
+  timeout; training the tree and building the expression are not interrupted. Without a timeout the training data and
+  the hypothesis are unchanged (same rows, same order). Building the feature matrix no longer renders every feature
+  to DL once per example.
 
 ### Added
 - `TDL(hypothesis_extraction="pruned_leaves", prune_tolerance=0.0)`: the `predicted_leaves` expression derefined on
