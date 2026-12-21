@@ -455,6 +455,40 @@ class TestTDLFeatureExtraction(unittest.TestCase):
         self.assertEqual(X.shape[0], len(typed_pos))
 
 
+    def test_inverse_features_match_brute_force(self):
+        """∃r⁻.⊤ is extracted exactly for the examples that another individual points to via r (#683: the predecessors
+        are computed once per extraction instead of once per example)."""
+        kb = self.kb
+        examples = sorted(kb.individuals(), key=lambda i: i.str)[:40]
+        model = TDL(knowledge_base=kb, use_inverse=True, verbose=0)
+        X, features = model.extract_expressions_from_owl_individuals(examples, None)
+        columns = {owl_expression_to_dl(f): j for j, f in enumerate(features)}
+        individuals = list(kb.individuals())
+        for prop in kb.get_object_properties():
+            name = owl_expression_to_dl(OWLObjectSomeValuesFrom(prop.get_inverse_property(), OWLThing))
+            # the definition, as the old per-example loop computed it
+            expected = [any(e in set(kb.get_object_property_values(o, prop)) for o in individuals if o != e)
+                        for e in examples]
+            got = [bool(X[i, columns[name]]) if name in columns else False for i in range(len(examples))]
+            self.assertEqual(got, expected, msg=name)
+        self.assertTrue(any(owl_expression_to_dl(f).startswith("∃ ") and "⁻" in owl_expression_to_dl(f) for f in features))
+
+    def test_inverse_cache_is_reset_per_extraction(self):
+        model = TDL(knowledge_base=self.kb, use_inverse=True, verbose=0)
+        examples = sorted(self.kb.individuals(), key=lambda i: i.str)[:5]
+        model.extract_expressions_from_owl_individuals(examples, None)
+        first = model._inverse_predecessors
+        self.assertIsNotNone(first)
+        model.extract_expressions_from_owl_individuals(examples, None)
+        self.assertIsNot(model._inverse_predecessors, first)  # recomputed: the knowledge base may have changed
+
+    def test_no_inverse_features_without_use_inverse(self):
+        model = TDL(knowledge_base=self.kb, use_inverse=False, verbose=0)
+        _, features = model.extract_expressions_from_owl_individuals(sorted(self.kb.individuals(), key=lambda i: i.str)[:20], None)
+        self.assertFalse(any("⁻" in owl_expression_to_dl(f) for f in features))
+        self.assertIsNone(model._inverse_predecessors)
+
+
 class TestTDLTraining(unittest.TestCase):
     """Test TDL training and prediction."""
 
