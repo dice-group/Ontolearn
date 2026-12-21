@@ -171,3 +171,5 @@ data//results/*
 
 # Hypotheses saved by the examples (save_best_hypothesis)
 Predictions_*.owl
+# Cache written to the working directory by ontolearn/semantic_caching.py (examples/retrieval_with_cache.py, tests)
+caching_results_*/
