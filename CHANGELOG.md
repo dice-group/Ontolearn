@@ -27,6 +27,13 @@ date) and use that section as the basis for the GitHub release notes.
   timeout; training the tree and building the expression are not interrupted. Without a timeout the training data and
   the hypothesis are unchanged (same rows, same order). Building the feature matrix no longer renders every feature
   to DL once per example.
+- **TDL feature extraction is ~30x faster on Mutagenesis** (#683). The `∃ r⁻.⊤` features asked every individual of the
+  knowledge base for its `r`-values once per example (O(examples × properties × individuals) reasoner calls, ~97% of
+  the extraction time); the individuals with a predecessor are now computed once per extraction, with the same
+  reasoner calls, so the features are unchanged (feature matrices checked identical on Family, Mutagenesis and
+  Carcinogenesis). Together with the matrix change above, a default `TDL.fit` takes ~8 s on Mutagenesis (`NotKnown`,
+  230 examples; previously ~4-9 min) and ~6.5 s on Carcinogenesis. `TDL._extract_data_property_features`, a stub that
+  queried every example's data property values and discarded them, is removed (`TDL_refinement` keeps its own).
 
 ### Added
 - `TDL(hypothesis_extraction="pruned_leaves", prune_tolerance=0.0)`: the `predicted_leaves` expression derefined on

@@ -44,6 +44,7 @@ from owlapy.class_expression import (
 )
 from owlapy.utils import HasFiller, OWLDataOneOf
 from owlapy.owl_individual import OWLNamedIndividual
+from owlapy.owl_property import OWLObjectProperty
 import ontolearn.triple_store
 from ontolearn.knowledge_base import KnowledgeBase
 from ontolearn.learning_problem import PosNegLPStandard
@@ -427,6 +428,7 @@ class TDL:
         self.max_runtime = max_runtime
         # True after a fit in which max_runtime ran out during feature extraction (only part of the examples was used)
         self.timed_out = False
+        self._inverse_predecessors = None  # cache of _inverse_property_predecessors, reset per feature extraction
         self.features = None
         # best pred
         self.disjunction_of_conjunctive_concepts = None
@@ -498,7 +500,7 @@ class TDL:
         features = dict()
         # () Grouped str dl concepts given str individuals.
         individuals_to_feature_mapping = dict()
-        
+        self._inverse_predecessors = None  # recomputed once per extraction (the knowledge base may have changed)
         if start_time is None:
             start_time = time.time()
         # max_runtime is a budget, not an abort: once it is spent, feature extraction stops and the matrix is built for
@@ -527,9 +529,6 @@ class TDL:
             # Generate additional features based on flags
             if self.use_inverse:
                 self._extract_inverse_property_features(owl_named_individual, features, individuals_to_feature_mapping)
-            
-            if self.use_data_properties_string or self.use_data_properties_date or self.use_data_properties_numeric or self.use_data_properties_boolean:
-                self._extract_data_property_features(owl_named_individual, features, individuals_to_feature_mapping)
             
             if self.use_card_restrictions:
                 self._extract_cardinality_features(owl_named_individual, features, individuals_to_feature_mapping)
@@ -588,65 +587,48 @@ class TDL:
         X = np.array(X).reshape(len(processed), len(features_list))
         return X, features_list
 
-    def _extract_inverse_property_features(self, individual: OWLNamedIndividual, 
-                                          features: Dict[str, OWLClassExpression],
-                                          individuals_to_feature_mapping: Dict[str, Set[str]]):
-        """Extract features based on inverse object properties."""
-        try:
-            # Get all object properties in the knowledge base
-            for obj_prop in self.knowledge_base.get_object_properties():
-                # Get inverse property values
-                inverse_prop = obj_prop.get_inverse_property()
+    def _inverse_property_predecessors(self) -> Dict[OWLObjectProperty, Set[OWLNamedIndividual]]:
+        """For every object property r, the individuals x that some *other* individual y points to (r(y, x), y ≠ x).
 
-                # Check if this individual is the object of any property assertion
-                # by checking all individuals that have this property pointing to our individual
-                for other_ind in self.knowledge_base.individuals():
-                    if other_ind == individual:
-                        continue
+        Computed in one pass over the individuals and object properties of the knowledge base and cached until the
+        next feature extraction starts. Asking, for every example, every individual for its r-values made feature
+        extraction O(examples × properties × individuals) reasoner calls (#683); this is O(properties × individuals)
+        once, with the same reasoner calls and hence the same result."""
+        if self._inverse_predecessors is None:
+            predecessors = dict()
+            individuals = list(self.knowledge_base.individuals())
+            for obj_prop in self.knowledge_base.get_object_properties():
+                successors_of_others = set()
+                for other_ind in individuals:
                     try:
-                        # Get object property values for the other individual. This is the
-                        # only reasoner call in the loop body, so only it is allowed to fail
-                        # and be skipped - a bug in the feature-construction code below must
-                        # propagate instead of being silently treated as "no result found".
+                        # Only the reasoner call may fail and be skipped; a bug below must propagate
                         prop_values = list(self.knowledge_base.get_object_property_values(other_ind, obj_prop))
                     except Exception:
                         logger.debug("Could not fetch object property values for %s, %s",
                                      other_ind, obj_prop, exc_info=True)
                         continue
-                    if individual in prop_values:
-                        # Create inverse existential restriction: ∃r⁻.⊤
-                        inv_exist = OWLObjectSomeValuesFrom(property=inverse_prop,
-                                                           filler=self.knowledge_base.generator.thing)
-                        str_dl_concept = owl_expression_to_dl(inv_exist)
-                        individuals_to_feature_mapping.setdefault(individual.str, set()).add(str_dl_concept)
-                        if str_dl_concept not in features:
-                            features[str_dl_concept] = inv_exist
+                    successors_of_others.update(v for v in prop_values if v != other_ind)
+                predecessors[obj_prop] = successors_of_others
+            self._inverse_predecessors = predecessors
+        return self._inverse_predecessors
 
-                        # No universal restriction ∀r⁻.⊤ is added: with the filler ⊤ it is a tautology (it holds for
-                        # every individual, including those without a predecessor), so a column that is 1 only
-                        # for individuals with a predecessor would not describe the expression it is named after.
-                        break  # Found at least one, that's enough for the feature
+    def _extract_inverse_property_features(self, individual: OWLNamedIndividual,
+                                          features: Dict[str, OWLClassExpression],
+                                          individuals_to_feature_mapping: Dict[str, Set[str]]):
+        """Extract features based on inverse object properties: ∃r⁻.⊤ if another individual points to `individual`
+        via r.
+
+        No universal restriction ∀r⁻.⊤ is added: with the filler ⊤ it is a tautology (it holds for every individual,
+        including those without a predecessor), so a column that is 1 only for individuals with a predecessor would not
+        describe the expression it is named after."""
+        try:
+            for obj_prop, successors_of_others in self._inverse_property_predecessors().items():
+                if individual in successors_of_others:
+                    inv_exist = OWLObjectSomeValuesFrom(property=obj_prop.get_inverse_property(),
+                                                        filler=self.knowledge_base.generator.thing)
+                    self._add_feature(inv_exist, individual, features, individuals_to_feature_mapping)
         except Exception as e:
             logger.warning("Error extracting inverse property features for %s: %s", individual, e, exc_info=True)
-
-    def _extract_data_property_features(self, individual: OWLNamedIndividual,
-                                       features: Dict[str, OWLClassExpression],
-                                       individuals_to_feature_mapping: Dict[str, Set[str]]):
-        """Extract features based on data properties."""
-        try:
-            # Get data properties for this individual
-            for data_prop in self.knowledge_base.get_data_properties_for_ind(individual):
-                # Get data property values
-                data_values = list(self.knowledge_base.get_data_property_values(individual, data_prop))
-                if data_values:
-                    # For each data value, we already have features from abox(mode="expression")
-                    # This method can be extended to add additional data property features
-                    # such as numeric ranges, etc.
-                    # TODO: Create new OWL CLassExpressions based on data property values
-                   # print(f"Data property values for {data_prop}: {data_values}")
-                    pass
-        except Exception as e:
-            logger.warning("Error extracting data property features for %s: %s", individual, e, exc_info=True)
 
     def _extract_cardinality_features(self, individual: OWLNamedIndividual,
                                      features: Dict[str, OWLClassExpression],
