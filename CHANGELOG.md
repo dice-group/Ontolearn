@@ -11,6 +11,15 @@ date) and use that section as the basis for the GitHub release notes.
 
 ## [Unreleased]
 
+### Changed
+- **torch and transformers are no longer installed by default.** They moved from `install_requires` to a new
+  `neural` extra: `pip install "ontolearn[neural]"` (`full` includes it). torch from PyPI pulled ~2.5 GB of CUDA
+  libraries into every install, although only the neural learners (NCES, NCES2, ROCES, CLIP, Drill, NERO) use it;
+  a default install is now ~0.7 GB. `ontolearn.learners` loads those six learners on first use, so importing the
+  package or any other learner, `ontolearn.executor` or the `ontolearn-webservice` script works without torch;
+  using a neural learner without it raises an `ImportError` that names the extra to install
+  (`ontolearn/_neural_deps.py`). Code that already installs torch is unaffected.
+
 ### Added
 - `TDLForest` (experimental, `ontolearn.learners.TDLForest`): `TDL` with a forest of bagged decision trees on the
   same binary class-expression features, in a class of its own (`TDL` is unchanged). `mode` selects how a forest
@@ -30,6 +39,15 @@ date) and use that section as the basis for the GitHub release notes.
   `"aug"`). Same benchmark (`f_pool_distill.jsonl.gz`): every pool and distill configuration is worse than the single
   tree, untuned by -0.016 to -0.049 F1 vs. `tree`, tuned by -0.031 to -0.057 vs. `tree_t` (Holm p ≤ 0.02 for all
   tuned ones), and most return longer expressions. Negative result, recorded so it is not repeated.
+- `TDL(hypothesis_extraction="pruned_leaves", prune_tolerance=0.0)`: the `predicted_leaves` expression derefined on
+  the training examples by reduced-error pruning (`ontolearn.learners.tdl_pruning.prune_rules`; drops literals and
+  whole conjunctions while the training F1 stays within `prune_tolerance`). **Not part of the published,
+  peer-reviewed TDL algorithm**: it is an Ontolearn addition, stated as such in the code and docstrings, opt-in, and
+  the default is unchanged. Evaluated in nested CV on 20 problems (issue #672, after the `∀ r⁻.⊤` fix): with
+  `prune_tolerance=0` the expressions are 1.2x shorter at the geometric mean (38 to 32 characters), their instances
+  are retrieved 1.6x faster (faster on 20/20 problems; Mutagenesis median 3.6 s to 0.3 s with a tuned tolerance
+  and a length penalty), and held-out F1 changes by -0.0006 (Holm p=0.35; non-inferiority was not tested). 18 of
+  the 20 problems are one synthetic KB, so treat the efficiency gain as measured and the "no loss" as unproven.
 - `EvoLearner(selection='lexicase')`: lexicase parent selection (`ontolearn.ea_semantic.lexicase_select`), which
   filters the population on randomly ordered examples and breaks ties toward the shortest tree, so specialists
   that solve different subsets of the examples survive. Every evaluated individual now carries a per-example
@@ -44,6 +62,11 @@ date) and use that section as the basis for the GitHub release notes.
   if that is shorter). `tests/test_tdl_hypothesis_extraction.py` compares the modes on a synthetic KB.
 
 ### Fixed
+- `ALCSAT`/`SPELL` (`SATBaseLearner._convert_kb_to_structure`) keep the full class and object-property IRIs instead of
+  stripping them to their remainder and rebuilding them as `base_iri + "#" + remainder`. On ontologies with
+  slash-delimited or multi-namespace IRIs the rebuilt IRIs did not exist, so retrieving the instances of the learned
+  hypothesis could raise an `AttributeError`, and terms with the same remainder in different namespaces collided.
+  (#678, by @chenyangsu)
 - `TDL` with `use_inverse=True` no longer creates the feature `∀ r⁻.⊤` next to `∃ r⁻.⊤`. With the filler `⊤` it is a
   tautology (the reasoner returns every individual), but its column was set only for individuals that have a
   predecessor, so the training matrix disagreed with the reasoner on 123 of 26,752 cells of the Family `Uncle`

@@ -40,14 +40,19 @@ Find more in the [Documentation](https://dice-group.github.io/Ontolearn/).
 
 ## Installation
 
-For CPU-only (recommended for most users):
 ```shell
-pip install ontolearn --extra-index-url https://download.pytorch.org/whl/cpu
+pip install ontolearn
 ```
+installs Ontolearn without the neural learners' dependencies: CELOE, OCEL, EvoLearner, TDL, ALCSAT, SPELL and the
+SPARQL query learner work with it.
 
-For NVIDIA CUDA-enabled GPUs (full installation):
+The neural learners (NCES, NCES2, ROCES, CLIP, Drill, NERO) also need torch and transformers. Using one without them
+raises an `ImportError` that says what to install:
 ```shell
-pip install ontolearn 
+# CPU-only torch (recommended for most users)
+pip install "ontolearn[neural]" --extra-index-url https://download.pytorch.org/whl/cpu
+# torch for NVIDIA CUDA-enabled GPUs
+pip install "ontolearn[neural]"
 ```
 
 or
