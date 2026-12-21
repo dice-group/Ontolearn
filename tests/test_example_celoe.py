@@ -1,4 +1,6 @@
 import json
+import os
+import tempfile
 import random
 from ontolearn.knowledge_base import KnowledgeBase
 from ontolearn.learners import CELOE
@@ -65,7 +67,11 @@ class TestCELOE:
                           max_num_of_concepts_tested=100,
                           iter_bound=100)
             model.fit(lp)
-            model.save_best_hypothesis(n=1, path=f'Predictions_{str_target_concept}')
+            # Written to a temporary directory: the test must not leave files in the working directory
+            with tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, f'Predictions_{str_target_concept}')
+                model.save_best_hypothesis(n=1, path=path)
+                assert os.path.isfile(path + '.owl')
             # Get Top n hypotheses
             hypotheses = list(model.best_hypotheses(n=3))
             # Use hypotheses as binary function to label individuals.
@@ -127,7 +133,11 @@ class TestCELOE:
                           max_num_of_concepts_tested=100,
                           iter_bound=100)
             model.fit(lp)
-            model.save_best_hypothesis(n=1, path=f'Predictions_{str_target_concept}')
+            # Written to a temporary directory: the test must not leave files in the working directory
+            with tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, f'Predictions_{str_target_concept}')
+                model.save_best_hypothesis(n=1, path=path)
+                assert os.path.isfile(path + '.owl')
             # Get Top n hypotheses
             hypotheses = list(model.best_hypotheses(n=3))
             # Use hypotheses as binary function to label individuals.

@@ -168,3 +168,6 @@ reports.csv
 report.csv
 **/concepts_learners/
 data//results/*
+
+# Hypotheses saved by the examples (save_best_hypothesis)
+Predictions_*.owl
