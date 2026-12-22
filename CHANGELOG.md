@@ -19,6 +19,21 @@ date) and use that section as the basis for the GitHub release notes.
   package or any other learner, `ontolearn.executor` or the `ontolearn-webservice` script works without torch;
   using a neural learner without it raises an `ImportError` that names the extra to install
   (`ontolearn/_neural_deps.py`). Code that already installs torch is unaffected.
+- **`TDL(max_runtime=...)` is a budget, no longer an abort** (#682). When it runs out during feature extraction,
+  `fit` no longer raises `RuntimeError` (which ended a whole `concept_learning_cv_evaluation.py` run): it logs a
+  warning, sets `timed_out`, and trains the tree on the examples processed so far, like the other learners return
+  their best hypothesis so far. Examples are processed alternating between positives and negatives in proportion, so
+  a partial run holds both classes; if it holds only one, the hypothesis is `⊤`. Grid search is skipped after a
+  timeout; training the tree and building the expression are not interrupted. Without a timeout the training data and
+  the hypothesis are unchanged (same rows, same order). Building the feature matrix no longer renders every feature
+  to DL once per example.
+- **TDL feature extraction is ~30x faster on Mutagenesis** (#683). The `∃ r⁻.⊤` features asked every individual of the
+  knowledge base for its `r`-values once per example (O(examples × properties × individuals) reasoner calls, ~97% of
+  the extraction time); the individuals with a predecessor are now computed once per extraction, with the same
+  reasoner calls, so the features are unchanged (feature matrices checked identical on Family, Mutagenesis and
+  Carcinogenesis). Together with the matrix change above, a default `TDL.fit` takes ~8 s on Mutagenesis (`NotKnown`,
+  230 examples; previously ~4-9 min) and ~6.5 s on Carcinogenesis. `TDL._extract_data_property_features`, a stub that
+  queried every example's data property values and discarded them, is removed (`TDL_refinement` keeps its own).
 
 ### Added
 - `TDLForest` (experimental, `ontolearn.learners.TDLForest`): `TDL` with a forest of bagged decision trees on the

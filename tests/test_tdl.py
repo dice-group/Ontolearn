@@ -9,8 +9,11 @@ This test suite covers:
 - Integration with different knowledge bases
 """
 
+import itertools
 import unittest
+from unittest import mock
 from ontolearn.learners import TDL
+from ontolearn.learners.tree_learner import _stratified_order
 from ontolearn.knowledge_base import KnowledgeBase
 from ontolearn.learning_problem import PosNegLPStandard
 from owlapy.iri import IRI
@@ -25,7 +28,9 @@ from owlapy.class_expression import (
     OWLObjectMaxCardinality,
     OWLDataSomeValuesFrom,
     OWLObjectIntersectionOf,
-    OWLObjectUnionOf
+    OWLObjectUnionOf,
+    OWLClassExpression,
+    OWLThing,
 )
 from owlapy.owl_property import OWLObjectProperty, OWLDataProperty
 from ontolearn.utils.static_funcs import compute_f1_score
@@ -450,6 +455,40 @@ class TestTDLFeatureExtraction(unittest.TestCase):
         self.assertEqual(X.shape[0], len(typed_pos))
 
 
+    def test_inverse_features_match_brute_force(self):
+        """∃r⁻.⊤ is extracted exactly for the examples that another individual points to via r (#683: the predecessors
+        are computed once per extraction instead of once per example)."""
+        kb = self.kb
+        examples = sorted(kb.individuals(), key=lambda i: i.str)[:40]
+        model = TDL(knowledge_base=kb, use_inverse=True, verbose=0)
+        X, features = model.extract_expressions_from_owl_individuals(examples, None)
+        columns = {owl_expression_to_dl(f): j for j, f in enumerate(features)}
+        individuals = list(kb.individuals())
+        for prop in kb.get_object_properties():
+            name = owl_expression_to_dl(OWLObjectSomeValuesFrom(prop.get_inverse_property(), OWLThing))
+            # the definition, as the old per-example loop computed it
+            expected = [any(e in set(kb.get_object_property_values(o, prop)) for o in individuals if o != e)
+                        for e in examples]
+            got = [bool(X[i, columns[name]]) if name in columns else False for i in range(len(examples))]
+            self.assertEqual(got, expected, msg=name)
+        self.assertTrue(any(owl_expression_to_dl(f).startswith("∃ ") and "⁻" in owl_expression_to_dl(f) for f in features))
+
+    def test_inverse_cache_is_reset_per_extraction(self):
+        model = TDL(knowledge_base=self.kb, use_inverse=True, verbose=0)
+        examples = sorted(self.kb.individuals(), key=lambda i: i.str)[:5]
+        model.extract_expressions_from_owl_individuals(examples, None)
+        first = model._inverse_predecessors
+        self.assertIsNotNone(first)
+        model.extract_expressions_from_owl_individuals(examples, None)
+        self.assertIsNot(model._inverse_predecessors, first)  # recomputed: the knowledge base may have changed
+
+    def test_no_inverse_features_without_use_inverse(self):
+        model = TDL(knowledge_base=self.kb, use_inverse=False, verbose=0)
+        _, features = model.extract_expressions_from_owl_individuals(sorted(self.kb.individuals(), key=lambda i: i.str)[:20], None)
+        self.assertFalse(any("⁻" in owl_expression_to_dl(f) for f in features))
+        self.assertIsNone(model._inverse_predecessors)
+
+
 class TestTDLTraining(unittest.TestCase):
     """Test TDL training and prediction."""
 
@@ -507,19 +546,52 @@ class TestTDLTraining(unittest.TestCase):
         self.assertIsNotNone(model.X)
         self.assertIsNotNone(model.y)
 
-    def test_max_runtime(self):
-        """Test that max_runtime parameter is respected."""
-        model = TDL(knowledge_base=self.kb, max_runtime=0.1, verbose=0, kwargs_classifier={"random_state": 42})
-        
+    def _brother_lp(self):
         examples = self.family_lps['problems']['Brother']
-        p = set(examples['positive_examples'])  
-        n = set(examples['negative_examples'])  
-        typed_pos = set(map(OWLNamedIndividual, map(IRI.create, p)))
-        typed_neg = set(map(OWLNamedIndividual, map(IRI.create, n)))
-        lp = PosNegLPStandard(pos=typed_pos, neg=typed_neg)
-        
-        # Fit the model and ensure it respects max_runtime, Should raise RuntimeError if max_runtime exceeded
-        self.assertRaises(RuntimeError, model.fit, lp)
+        typed_pos = set(map(OWLNamedIndividual, map(IRI.create, examples['positive_examples'])))
+        typed_neg = set(map(OWLNamedIndividual, map(IRI.create, examples['negative_examples'])))
+        return PosNegLPStandard(pos=typed_pos, neg=typed_neg)
+
+    def test_max_runtime_returns_partial_model(self):
+        """max_runtime is a budget: when it runs out, fit returns a tree trained on the examples processed so far."""
+        lp = self._brother_lp()
+        clock = itertools.count()  # a fake clock: one second per call, so the cut-off is deterministic
+        fake_time = mock.Mock(time=lambda: float(next(clock)))
+        model = TDL(knowledge_base=self.kb, max_runtime=6, verbose=0, kwargs_classifier={"random_state": 42})
+        with mock.patch("ontolearn.learners.tree_learner.time", fake_time):
+            model.fit(lp)
+        self.assertTrue(model.timed_out)
+        self.assertEqual(len(model.X), 6)  # the checks at t=1..6 pass, the one at t=7 stops
+        self.assertEqual(set(model.y["label"]), {0.0, 1.0})  # stratified order: both classes are represented
+        self.assertIsNotNone(model.clf)
+        self.assertIsInstance(model.best_hypotheses(), OWLClassExpression)
+
+    def test_max_runtime_exhausted_before_any_example(self):
+        """With no time at all, fit still returns, with the trivial hypothesis."""
+        model = TDL(knowledge_base=self.kb, max_runtime=1e-9, verbose=0)
+        model.fit(self._brother_lp())
+        self.assertTrue(model.timed_out)
+        self.assertIsNone(model.clf)
+        self.assertEqual(model.best_hypotheses(), OWLThing)
+
+    def test_max_runtime_not_reached_changes_nothing(self):
+        """A budget that is not reached gives the same training data and hypothesis as no budget."""
+        lp = self._brother_lp()
+        unbounded = TDL(knowledge_base=self.kb, verbose=0, kwargs_classifier={"random_state": 42}).fit(lp)
+        bounded = TDL(knowledge_base=self.kb, max_runtime=3600, verbose=0, kwargs_classifier={"random_state": 42}).fit(lp)
+        self.assertFalse(bounded.timed_out)
+        pd.testing.assert_frame_equal(unbounded.X, bounded.X)
+        self.assertEqual(owl_expression_to_dl(unbounded.best_hypotheses()), owl_expression_to_dl(bounded.best_hypotheses()))
+        # the rows are in the order positives, then negatives, as before
+        self.assertEqual(list(bounded.y["label"]), sorted(bounded.y["label"], reverse=True))
+
+    def test_stratified_order(self):
+        order = _stratified_order(3, 9)
+        self.assertEqual(sorted(order), list(range(12)))
+        for k in range(1, 13):  # every prefix holds positives in proportion (25%), up to one example
+            self.assertLessEqual(abs(sum(i < 3 for i in order[:k]) - k * 3 / 12), 1)
+        self.assertEqual(_stratified_order(2, 0), [0, 1])
+        self.assertEqual(_stratified_order(0, 0), [])
 
     def test_best_hypotheses(self):
         """Test retrieval of best hypotheses."""

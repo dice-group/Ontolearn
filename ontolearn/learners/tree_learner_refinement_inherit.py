@@ -324,6 +324,7 @@ class TDL_refinement(TDL):
         per_individual_data_properties = dict()
         # () Grouped str dl concepts given str individuals.
         individuals_to_feature_mapping = dict()
+        self._inverse_predecessors = None  # recomputed once per extraction (the knowledge base may have changed)
         for owl_named_individual in make_iterable_verbose(
             individuals,
             verbose=self.verbose,
